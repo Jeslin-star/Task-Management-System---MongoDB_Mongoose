@@ -1,197 +1,268 @@
-const Task = require("../models/taskModel");
+const { MongoClient, ObjectId } = require("mongodb");
+
+const uri = "mongodb://localhost:27017";
+const client = new MongoClient(uri);
 
 // GET ALL TASKS
-const getTasks = async (req, res, next) => {
+let getTasks = async (req, res, next) => {
     try {
-        const { priority, status, search, sort } = req.query;
+        await client.connect();
 
-        const filter = {};
+        const db = client.db("taskdb");
+        const tasks = db.collection("tasks");
+
+        let priority = req.query.priority;
+        let status = req.query.status;
+        let search = req.query.search;
+
+        // Multiple filters
+        let filter = {};
 
         if (priority) {
-            filter.priority = { $regex: priority, $options: "i" };
+            filter.priority = priority;
         }
 
         if (status) {
-            filter.status = { $regex: status, $options: "i" };
+            filter.status = status;
         }
 
         if (search) {
-            filter.title = { $regex: search, $options: "i" };
+            filter.title = {
+                $regex: search,
+                $options: "i"
+            };
         }
 
-        let query = Task.find(filter);
+        let tasklist = await tasks.find(filter).toArray();
 
-        if (sort === "asc") {
-            query = query.sort({ dueDate: 1 });
-        } else if (sort === "desc") {
-            query = query.sort({ dueDate: -1 });
-      }
+        res.json(tasklist);
 
-        const tasklist = await query;
-
-        res.status(200).json({
-            success: true,
-            count: tasklist.length,
-            data: tasklist
-        });
-
-    } catch (error) {
-        next(error);
+    } catch (err) {
+        next(err);
     }
 };
 
 
 // GET TASK BY ID
-const getTaskById = async (req, res, next) => {
+let getTaskById = async (req, res, next) => {
     try {
-        const task = await Task.findById(req.params.id);
+        await client.connect();
 
-        if (!task) {
-            const error = new Error("Task not found");
-            error.statusCode = 404;
-            return next(error);
+        let id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            let err = new Error("Invalid Task ID");
+            err.statusCode = 400;
+            throw err;
         }
 
-        res.status(200).json({
-            success: true,
-            data: task
+        const db = client.db("taskdb");
+        const tasks = db.collection("tasks");
+
+        let task = await tasks.findOne({
+            _id: new ObjectId(id)
         });
 
-    } catch (error) {
-        error.statusCode = 400;
-        next(error);
+        if (!task) {
+            let err = new Error("Task not found");
+            err.statusCode = 404;
+            throw err;
+        }
+
+        res.json(task);
+
+    } catch (err) {
+        next(err);
     }
 };
 
 
 // CREATE TASK
-const createTask = async (req, res, next) => {
+let createTask = async (req, res, next) => {
     try {
-        const tasks = await Task.insertMany(req.body);
+        await client.connect();
+
+        validateRequired(req.body.title, "title");
+        validateRequired(req.body.priority, "priority");
+        validateRequired(req.body.status, "status");
+        validateRequired(req.body.description, "description");
+        validateRequired(req.body.dueDate, "dueDate");
+
+        validatePriority(req.body.priority);
+        validateStatus(req.body.status);
+
+        const db = client.db("taskdb");
+        const tasks = db.collection("tasks");
+
+        let result = await tasks.insertOne(req.body);
 
         res.status(201).json({
-            success: true,
-            message: "Tasks created successfully",
-            count: tasks.length,
-            data: tasks
+            message: "Task created successfully",
+            data: result
         });
 
-    } catch (error) {
-        error.statusCode = 400;
-        next(error);
+    } catch (err) {
+        next(err);
     }
 };
 
 
-// UPDATE TASK
-const updateTask = async (req, res, next) => {
+// UPDATE TASK (PATCH)
+let updateTask = async (req, res, next) => {
     try {
-        const task = await Task.findByIdAndUpdate(
-            req.params.id,
-            { $set: req.body },
-            {
-                new: true,
-                runValidators: true
-            }
-        );
+        await client.connect();
 
-        if (!task) {
-            const error = new Error("Task not found");
-            error.statusCode = 404;
-            return next(error);
+        let id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            let err = new Error("Invalid Task ID");
+            err.statusCode = 400;
+            throw err;
         }
 
-        res.status(200).json({
-            success: true,
-            message: "Task updated successfully",
-            data: task
+        const db = client.db("taskdb");
+        const tasks = db.collection("tasks");
+
+        let updateData = {};
+
+        let fields = [
+            "title",
+            "priority",
+            "status",
+            "description",
+            "dueDate"
+        ];
+
+        fields.forEach((field) => {
+            if (req.body[field] !== undefined) {
+                updateData[field] = req.body[field];
+            }
         });
 
-    } catch (error) {
-        error.statusCode = 400;
-        next(error);
+        if (Object.keys(updateData).length === 0) {
+            let err = new Error("No data provided to update");
+            err.statusCode = 400;
+            throw err;
+        }
+
+        if (updateData.title !== undefined) {
+            validateRequired(updateData.title, "title");
+        }
+
+        if (updateData.description !== undefined) {
+            validateRequired(updateData.description, "description");
+        }
+
+        if (updateData.priority !== undefined) {
+            validatePriority(updateData.priority);
+        }
+
+        if (updateData.status !== undefined) {
+            validateStatus(updateData.status);
+        }
+
+        if (updateData.dueDate !== undefined) {
+            validateRequired(updateData.dueDate, "dueDate");
+        }
+
+        let result = await tasks.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: updateData }
+        );
+
+        if (result.matchedCount === 0) {
+            let err = new Error("Task not found");
+            err.statusCode = 404;
+            throw err;
+        }
+
+        res.json({
+            message: "Task updated successfully",
+            data: result
+        });
+
+    } catch (err) {
+        next(err);
     }
 };
 
 
 // DELETE TASK
-const deleteTask = async (req, res, next) => {
+let deleteTask = async (req, res, next) => {
     try {
-        const task = await Task.findByIdAndDelete(req.params.id);
+        await client.connect();
 
-        if (!task) {
-            const error = new Error("Task not found");
-            error.statusCode = 404;
-            return next(error);
+        let id = req.params.id;
+
+        if (!ObjectId.isValid(id)) {
+            let err = new Error("Invalid Task ID");
+            err.statusCode = 400;
+            throw err;
         }
 
-        res.status(200).json({
-            success: true,
+        const db = client.db("taskdb");
+        const tasks = db.collection("tasks");
+
+        let result = await tasks.deleteOne({
+            _id: new ObjectId(id)
+        });
+
+        if (result.deletedCount === 0) {
+            let err = new Error("Task not found");
+            err.statusCode = 404;
+            throw err;
+        }
+
+        res.json({
             message: "Task deleted successfully",
-            data: task
+            data: result
         });
 
-    } catch (error) {
-        error.statusCode = 400;
-        next(error);
+    } catch (err) {
+        next(err);
     }
 };
 
 
-// TASK SUMMARY
-const viewTaskSummary = async (req, res, next) => {
-    try {
-        const result = await Task.aggregate([
-            {
-                $group: {
-                    _id: "$status",
-                    count: { $sum: 1 }
-                }
-            }
-        ]);
+// VALIDATION FUNCTIONS
 
-        const counts = {
-            pending: 0,
-            inProgress: 0,
-            completed: 0,
-            total: 0
-        };
-
-        result.forEach(item => {
-            if (item._id === "Pending") {
-                counts.pending = item.count;
-            }
-
-            if (item._id === "InProgress") {
-                counts.inProgress = item.count;
-            }
-
-            if (item._id === "Completed") {
-                counts.completed = item.count;
-            }
-        });
-
-        counts.total =
-            counts.pending +
-            counts.inProgress +
-            counts.completed;
-
-        res.status(200).json({
-            success: true,
-            data: counts
-        });
-
-    } catch (error) {
-        next(error);
+let validateRequired = (str, key) => {
+    if (typeof str !== "string" || str.trim().length === 0) {
+        let err = new Error(`${key} is required`);
+        err.statusCode = 400;
+        throw err;
     }
 };
 
+
+let validatePriority = (str) => {
+    let arr = ["low", "medium", "high"];
+
+    if (!arr.includes(str)) {
+        let err = new Error(`Priority should be one of ${arr}`);
+        err.statusCode = 400;
+        throw err;
+    }
+};
+
+
+let validateStatus = (str) => {
+    let arr = ["pending", "progress", "completed"];
+
+    if (!arr.includes(str)) {
+        let err = new Error(`Status should be one of ${arr}`);
+        err.statusCode = 400;
+        throw err;
+    }
+};
+
+
+// EXPORT FUNCTIONS
 
 module.exports = {
     getTasks,
     getTaskById,
     createTask,
     updateTask,
-    deleteTask,
-    viewTaskSummary
+    deleteTask
 };
